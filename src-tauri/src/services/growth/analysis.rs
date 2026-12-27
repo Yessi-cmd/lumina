@@ -23,7 +23,10 @@ pub struct Stats {
 }
 fn mean(values: impl Iterator<Item = f64>) -> Option<f64> {
     let (sum, n) = values.fold((0., 0), |(s, n), x| (s + x, n + 1));
-    (n > 0).then(|| sum / n as f64)
+    if n == 0 {
+        return None;
+    }
+    Some(sum / n as f64)
 }
 fn stats(gs: &[&Game]) -> Stats {
     let mut s = Stats {
