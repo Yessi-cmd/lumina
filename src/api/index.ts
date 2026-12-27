@@ -50,6 +50,7 @@ export type GameResult = "win" | "loss" | "remake" | "abort";
 
 /** One game from the queried player's point of view. */
 export interface GameSummary {
+  patch: string;
   gameId: number;
   queueId: number;
   gameMode: string;
@@ -205,6 +206,8 @@ export interface PersonalCandidate {
   matchups: Matchup[];
 }
 export interface RecommendationReport {
+  ban: number | null;
+  poolGaps: string[];
   candidates: PersonalCandidate[];
   warnings: string[];
   sampleGames: number;

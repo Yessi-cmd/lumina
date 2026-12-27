@@ -82,6 +82,7 @@ pub struct AppState {
     pub auto_accept: AutoAccept,
     pub game_details: GameDetailService,
     pub champion_assist: ChampionAssist,
+    pub growth: crate::services::growth::Archive,
     pub ranks: RankTracker,
     pub tilt: Tilt,
     pub auto_select: AutoSelectState,
@@ -91,6 +92,7 @@ impl AppState {
     pub fn new(app: AppHandle) -> Self {
         let settings = Settings::load(&app);
         let ranks = RankTracker::load(&app);
+        let growth = crate::services::growth::Archive::new(&app);
         Self {
             app,
             lcu: Mutex::default(),
@@ -102,6 +104,7 @@ impl AppState {
             auto_accept: AutoAccept::default(),
             game_details: GameDetailService::default(),
             champion_assist: ChampionAssist::default(),
+            growth,
             ranks,
             tilt: Tilt::default(),
             auto_select: AutoSelectState::default(),

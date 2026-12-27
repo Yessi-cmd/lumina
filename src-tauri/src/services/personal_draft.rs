@@ -1,14 +1,14 @@
 //! Personal BP recommendations. Familiarity is a hard priority; matchup statistics
 //! can only reorder champions within that priority. No pick or lock is ever written.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::Duration;
 
 use futures_util::{stream, StreamExt};
 use serde::{Deserialize, Serialize};
 
 use super::champion_assist::{Matchup, Verdict, POSITIONS};
-use super::match_history::{DataSource, GameResult, GameSummary};
+use super::match_history::DataSource;
 use crate::config::PoolPreference;
 use crate::error::{AppError, Result};
 use crate::state::AppState;
@@ -19,6 +19,8 @@ pub struct RecommendationReport {
     pub candidates: Vec<Candidate>,
     pub warnings: Vec<String>,
     pub sample_games: usize,
+    pub ban: Option<i64>,
+    pub pool_gaps: Vec<String>,
     pub queue_id: i64,
 }
 
@@ -198,19 +200,53 @@ pub async fn recommend(
         Err(_) => {
             report
                 .warnings
-                .push("个人战绩暂不可用；仅使用手动英雄池和可用的全局数据".to_owned());
+                .push("近期战绩获取失败，个人数据仅参考本地排位档案".to_owned());
             Vec::new()
         }
     };
-    let mut stats = HashMap::<i64, (usize, usize)>::new();
-    for game in games
+    let super::growth::DraftHistory {
+        stats,
+        pairs: history,
+    } = state
+        .growth
+        .bp(&account, report.queue_id, position, &games, &summoner.puuid);
+    report.sample_games = stats.values().map(|(n, _)| n).sum();
+    let pool: HashSet<_> = stats
         .iter()
-        .filter(|game| eligible(game, position, report.queue_id))
-    {
-        let row = stats.entry(game.champion_id).or_default();
-        row.0 += 1;
-        row.1 += usize::from(game.result == GameResult::Win);
-        report.sample_games += 1;
+        .filter(|(_, (n, _))| *n >= 8)
+        .map(|(&id, _)| id)
+        .chain(
+            entries
+                .iter()
+                .filter(|e| e.preference == PoolPreference::Familiar)
+                .map(|e| e.champion_id),
+        )
+        .filter(|id| {
+            !entries
+                .iter()
+                .any(|e| e.champion_id == *id && e.preference != PoolPreference::Familiar)
+        })
+        .collect();
+    if matches!(queue, 400 | 420 | 440) {
+        let threats = history
+            .iter()
+            .filter(|p| {
+                !unavailable.contains(&p.enemy) && (pool.is_empty() || pool.contains(&p.hero))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        report.ban = super::growth::ban(&threats);
+    }
+    if pool.len() < 2 {
+        report
+            .pool_gaps
+            .push("熟练选择不足两个，建议准备一个同路备选".into());
+    } else {
+        for (idx, label) in ["前排", "开团", "法术输出"].iter().enumerate() {
+            if !pool.iter().any(|id| roles(*id)[idx]) {
+                report.pool_gaps.push(format!("熟练池未识别到{label}标签"));
+            }
+        }
     }
     let tiers = match tiers {
         Ok(rows) => rows,
@@ -292,7 +328,7 @@ pub async fn recommend(
                     }
                     _ => candidate
                         .reasons
-                        .push("对位数据暂不可用，未计入推荐".to_owned()),
+                        .push("全局对位数据暂不可用，未计入推荐".to_owned()),
                 }
                 candidate
             }
@@ -301,6 +337,23 @@ pub async fn recommend(
         .collect::<Vec<_>>()
         .await;
         candidates = results;
+        for c in &mut candidates {
+            let enemy = if opponent_id > 0 {
+                Some(opponent_id)
+            } else {
+                let mut same_lane = c.matchups.iter().filter(|m| m.usual_position == position);
+                same_lane
+                    .next()
+                    .map(|m| m.champion_id)
+                    .filter(|_| same_lane.next().is_none())
+            };
+            if let Some(row) = history
+                .iter()
+                .find(|p| p.hero == c.champion_id && Some(p.enemy) == enemy)
+            {
+                add_history(c, row);
+            }
+        }
     }
     report.candidates = select_candidates(candidates);
     if report.candidates.is_empty() {
@@ -312,21 +365,45 @@ pub async fn recommend(
     state.ensure_current_session(&session)?;
     let current: DraftContext = session.http.get("/lol-champ-select/v1/session").await?;
     state.ensure_current_session(&session)?;
+    let snapshot = state.lcu_snapshot();
     if current != draft
         || state.settings().champion_pools != settings.champion_pools
-        || state.lcu_snapshot().gameflow_phase != "ChampSelect"
+        || snapshot.gameflow_phase != "ChampSelect"
+        || snapshot.summoner.is_none_or(|s| s.puuid != summoner.puuid)
+        || state.roster().is_none_or(|r| {
+            r.queue_id != queue
+                || (r.game_id > 0 && draft.game_id > 0 && r.game_id != draft.game_id)
+        })
     {
         return Err(AppError::Message(
             "选人或英雄池已变化，正在等待刷新".to_owned(),
         ));
     }
+    if queue == report.queue_id {
+        state.growth.remember(
+            &account,
+            draft.game_id,
+            report.candidates.iter().map(|c| c.champion_id).collect(),
+        );
+    }
     Ok(report)
 }
 
-fn eligible(game: &GameSummary, position: &str, queue: i64) -> bool {
-    game.queue_id == queue
-        && game.position == position
-        && matches!(game.result, GameResult::Win | GameResult::Loss)
+fn add_history(c: &mut Candidate, p: &super::growth::Pair) {
+    let mut reason = format!("个人同路对位 {} 胜 {} 负", p.wins, p.n - p.wins);
+    if p.samples > 0 {
+        reason.push_str(&format!(
+            "，{} 场 10 分钟平均经济差 {:+}",
+            p.samples, p.gold
+        ));
+    }
+    if p.n >= 5 {
+        let advantage = (p.wins as f64 - p.n as f64 / 2.) / (p.n as f64 + 8.);
+        c.score += (advantage * 12.).clamp(-3., 3.);
+    } else {
+        reason.push_str("，不足 5 场未计分");
+    }
+    c.reasons.push(reason);
 }
 
 fn candidate(
@@ -485,6 +562,22 @@ fn select_candidates(mut candidates: Vec<Candidate>) -> Vec<Candidate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn personal_pairing_is_bounded_and_requires_five_games() {
+        let mut c = candidate(103, 10, 5, None).unwrap();
+        let score = c.score;
+        let mut p = super::super::growth::Pair {
+            n: 4,
+            wins: 0,
+            ..Default::default()
+        };
+        add_history(&mut c, &p);
+        assert_eq!(score, c.score);
+        p.n = 100;
+        add_history(&mut c, &p);
+        assert_eq!(score - 3., c.score);
+    }
 
     #[test]
     fn familiarity_wins_over_small_sample_perfect_winrate_and_counter() {

@@ -175,6 +175,7 @@ mod tests {
             game_id: 1,
             queue_id: 420,
             game_mode: "CLASSIC".to_owned(),
+            patch: String::new(),
             created_at: 0,
             duration: 1800,
             result,

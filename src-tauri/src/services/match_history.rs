@@ -57,6 +57,7 @@ pub struct GameSummary {
     pub game_id: i64,
     pub queue_id: i64,
     pub game_mode: String,
+    pub patch: String,
     /// Unix milliseconds.
     pub created_at: i64,
     /// Seconds.
@@ -275,6 +276,38 @@ impl MatchHistoryService {
         Ok(page)
     }
 
+    /// SGP counts only the requested queue. LCU counts every game before filtering.
+    /// Return the raw IDs so consumers can advance even over a completely filtered page.
+    pub async fn archive_page(
+        &self,
+        session: &LcuSession,
+        puuid: &str,
+        queue: i64,
+        sgp_start: u32,
+        lcu_start: u32,
+    ) -> Result<(MatchHistoryPage, Vec<i64>)> {
+        let req = PageRequest {
+            session_id: session.id,
+            puuid: puuid.to_owned(),
+            start: sgp_start,
+            count: MAX_PAGE_SIZE,
+            queue: Some(queue),
+        };
+        let flight = self.request_lock(&req);
+        let _flight = flight.lock().await;
+        let _permit = self
+            .limiter
+            .acquire()
+            .await
+            .expect("semaphore is never closed");
+        let (page, ids) = fetch_with_offsets(session, &req, lcu_start).await?;
+        // Never poison the queue-filtered cache with a page from a different LCU offset.
+        if page.source == DataSource::Sgp || sgp_start == lcu_start {
+            self.store(req, page.clone());
+        }
+        Ok((page, ids))
+    }
+
     fn request_lock(&self, req: &PageRequest) -> Arc<tokio::sync::Mutex<()>> {
         let mut flights = self
             .in_flight
@@ -312,18 +345,28 @@ impl MatchHistoryService {
 }
 
 async fn fetch(session: &LcuSession, req: &PageRequest) -> Result<MatchHistoryPage> {
+    Ok(fetch_with_offsets(session, req, req.start).await?.0)
+}
+
+async fn fetch_with_offsets(
+    session: &LcuSession,
+    req: &PageRequest,
+    lcu_start: u32,
+) -> Result<(MatchHistoryPage, Vec<i64>)> {
     let mut sgp_error = None;
     if let Some(sgp) = &session.sgp {
         match fetch_sgp(session, sgp, req).await {
-            Ok(games) => return Ok(req.page(DataSource::Sgp, None, games)),
+            Ok((games, ids)) => return Ok((req.page(DataSource::Sgp, None, games), ids)),
             Err(err) => {
                 log::warn!("SGP match history failed, falling back to LCU: {err}");
                 sgp_error = Some(err.to_string());
             }
         }
     }
-    let games = fetch_lcu(session, req).await?;
-    Ok(req.page(DataSource::Lcu, sgp_error, games))
+    let (games, ids) = fetch_lcu(session, req, lcu_start).await?;
+    let mut page = req.page(DataSource::Lcu, sgp_error, games);
+    page.start = lcu_start;
+    Ok((page, ids))
 }
 
 /// Current entitlements access token, which SGP match history accepts.
@@ -336,26 +379,32 @@ async fn fetch_sgp(
     session: &LcuSession,
     sgp: &SgpClient,
     req: &PageRequest,
-) -> Result<Vec<GameSummary>> {
+) -> Result<(Vec<GameSummary>, Vec<i64>)> {
     let token = entitlements_token(session).await?;
     let history = sgp
         .match_history(&token, &req.puuid, req.start, req.count, req.queue)
         .await?;
 
+    let ids = history.games.iter().map(|g| g.json.game_id).collect();
     let mut games = Vec::new();
     for game in history.games {
         games.extend(sgp_summary(game.json, &req.puuid));
     }
-    Ok(games)
+    Ok((games, ids))
 }
 
-async fn fetch_lcu(session: &LcuSession, req: &PageRequest) -> Result<Vec<GameSummary>> {
-    let (puuid, start) = (&req.puuid, req.start);
-    let end = start + req.count - 1;
+async fn fetch_lcu(
+    session: &LcuSession,
+    req: &PageRequest,
+    start: u32,
+) -> Result<(Vec<GameSummary>, Vec<i64>)> {
+    let puuid = &req.puuid;
+    let end = start.saturating_add(req.count - 1);
     let query = format!("begIndex={start}&endIndex={end}");
     let path = format!("/lol-match-history/v1/products/lol/{puuid}/matches?{query}");
     let history: LcuMatchHistory = session.http.get(&path).await?;
 
+    let ids = history.games.games.iter().map(|g| g.game_id).collect();
     let mut games = Vec::new();
     for game in history.games.games {
         games.extend(lcu_summary(game, puuid));
@@ -364,7 +413,7 @@ async fn fetch_lcu(session: &LcuSession, req: &PageRequest) -> Result<Vec<GameSu
         games.retain(|g| g.queue_id == queue);
     }
     games.sort_by_key(|g| std::cmp::Reverse(g.created_at));
-    Ok(games)
+    Ok((games, ids))
 }
 
 fn sgp_summary(game: SgpGameJson, puuid: &str) -> Option<GameSummary> {
@@ -408,6 +457,14 @@ fn sgp_summary(game: SgpGameJson, puuid: &str) -> Option<GameSummary> {
         game_id: game.game_id,
         queue_id: game.queue_id,
         game_mode: game.game_mode.clone(),
+        patch: game
+            .game_version
+            .as_deref()
+            .unwrap_or_default()
+            .split('.')
+            .take(2)
+            .collect::<Vec<_>>()
+            .join("."),
         created_at: game.game_creation,
         duration: game.game_duration,
         result,
@@ -624,6 +681,7 @@ fn lcu_summary(game: LcuGame, puuid: &str) -> Option<GameSummary> {
         game_id: game.game_id,
         queue_id: game.queue_id,
         game_mode: game.game_mode,
+        patch: String::new(),
         created_at: game.game_creation,
         duration: game.game_duration,
         result,
@@ -718,7 +776,7 @@ mod tests {
     #[test]
     fn converts_sgp_game_for_the_queried_player() {
         let json = r#"{"games":[{"metadata":{},"json":{
-            "gameId":7,"queueId":420,"gameMode":"CLASSIC","gameCreation":1000,
+            "gameId":7,"queueId":420,"gameMode":"CLASSIC","gameCreation":1000,"gameVersion":"16.12.34.56",
             "gameDuration":1800,"endOfGameResult":"GameComplete","participants":[
               {"puuid":"other","championId":1,"win":false},
               {"puuid":"me","championId":103,"kills":5,"deaths":2,"assists":9,"win":true,
@@ -728,6 +786,7 @@ mod tests {
         let game = history.games.into_iter().next().unwrap().json;
         let s = sgp_summary(game, "me").unwrap();
         assert_eq!((s.game_id, s.champion_id), (7, 103));
+        assert_eq!(s.patch, "16.12");
         assert_eq!((s.kills, s.cs), (5, 162));
         assert_eq!(s.spells, [4, 14]);
         assert_eq!(s.items[0], 3157);

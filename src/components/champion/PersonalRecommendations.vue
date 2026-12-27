@@ -95,7 +95,9 @@ onUnmounted(() => { disposed = true; generation++; clearInterval(timer); clearTi
     <p v-if="loading" role="status" class="text-xs text-amber-200/70">正在比较你的英雄池、可选英雄与对位…</p>
     <p v-if="error" role="alert" class="text-xs text-red-300">{{ error }} <button class="btn-ghost" :disabled="loading" @click="refresh">重试</button></p>
     <template v-if="report">
-      <p v-if="report.queueId" class="text-[11px] text-zinc-500">近 50 场{{ report.queueId === 440 ? "灵活排位" : "单双排" }}内，本分路有效样本 {{ report.sampleGames }} 场。胜负仅作参考，非本局胜率预测。</p>
+      <p v-if="report.ban" class="text-xs text-amber-200">可考虑禁用 {{ gd.championName(report.ban) }} · 同路历史至少 5 场，按净负场次排序，优先参考熟练池</p>
+      <p v-if="report.poolGaps.length" class="text-xs text-zinc-400">{{ report.poolGaps.join(" · ") }}。标签有限，仅供参考。</p>
+      <p v-if="report.queueId" class="text-[11px] text-zinc-500">可用的最近 50 场{{ report.queueId === 440 ? "灵活排位" : "单双排" }}内，本分路有效样本 {{ report.sampleGames }} 场。个人对位另取最多 100 场同路记录。</p>
       <p v-for="warning in report.warnings" :key="warning" class="text-xs leading-relaxed text-amber-200/70">{{ warning }}</p>
       <article v-for="candidate in report.candidates" :key="candidate.championId" class="rounded-lg border border-white/[0.07] bg-zinc-950/60 p-3">
         <div class="flex items-center gap-2">

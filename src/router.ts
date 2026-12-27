@@ -10,6 +10,7 @@ export const router = createRouter({
       component: () => import("./views/MatchHistoryView.vue"),
     },
     { path: "/rank", name: "rank", component: () => import("./views/RankView.vue") },
+    { path: "/growth", name: "growth", component: () => import("./views/GrowthView.vue") },
     {
       path: "/ongoing-game",
       name: "ongoing-game",

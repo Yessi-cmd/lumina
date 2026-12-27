@@ -402,3 +402,34 @@ pub fn open_release(url: String) -> Result<()> {
 pub async fn install_update(app: AppHandle) -> Result<()> {
     services::update_check::install(&app).await
 }
+
+#[tauri::command]
+pub async fn growth_report(
+    state: State<'_, AppState>,
+    queue: i64,
+    lane: String,
+    action: services::growth::Action,
+    target: i64,
+) -> Result<services::growth::Report> {
+    services::growth::report(&state, queue, lane, action, target).await
+}
+
+#[tauri::command]
+pub async fn growth_changes(
+    state: State<'_, AppState>,
+    queue: i64,
+    lane: String,
+) -> Result<services::growth::Impact> {
+    services::growth::changes(&state, queue, lane).await
+}
+
+#[tauri::command]
+pub fn growth_goal(
+    state: State<'_, AppState>,
+    queue: i64,
+    lane: String,
+    kind: Option<services::growth::GoalKind>,
+    target: f64,
+) -> Result<()> {
+    services::growth::set_goal(&state, queue, lane, kind, target)
+}

@@ -325,6 +325,7 @@ mod tests {
             game_id: id,
             queue_id: 420,
             game_mode: "CLASSIC".to_owned(),
+            patch: String::new(),
             created_at: id * DAY_MS,
             duration: 1800,
             result,

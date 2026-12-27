@@ -186,11 +186,17 @@ fn event_router(app: AppHandle) -> UriRouter {
             auto_accept::on_phase(&phase_app, &phase);
             panel_window::on_phase(&phase_app, &phase);
             let state = phase_app.state::<AppState>();
+            let ended = phase == "EndOfGame" && state.lcu_snapshot().gameflow_phase != phase;
             state.set_gameflow_phase(phase.clone());
             // After the phase is stored: the overlays check it on every tick.
             draft::on_phase(&phase_app, &phase);
             overlay_window::on_phase(&phase_app, &phase);
             rank_history::on_phase(&phase_app, &phase);
+            if ended {
+                if let Some(r) = state.roster() {
+                    crate::services::growth::on_end(&phase_app, r.queue_id, r.game_id);
+                }
+            }
             tilt::on_phase(&phase_app, &phase);
             push::on_phase(&phase_app, &phase);
             honor::on_phase(&phase_app, &phase);

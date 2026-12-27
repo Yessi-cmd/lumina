@@ -1169,6 +1169,7 @@ mod tests {
             game_id: 0,
             queue_id,
             game_mode: "CLASSIC".to_owned(),
+            patch: String::new(),
             created_at: 0,
             duration: 1800,
             result,

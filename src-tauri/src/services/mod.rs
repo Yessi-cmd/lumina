@@ -9,6 +9,7 @@ pub mod draft;
 pub mod elevation;
 pub mod game_data;
 pub mod game_detail;
+pub mod growth;
 pub mod honor;
 pub mod lcu_connection;
 pub mod match_history;

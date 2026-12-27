@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { growth } from "./api/growth";
 import { useRoute, useRouter } from "vue-router";
 import AppIcon, { type IconName } from "./components/common/AppIcon.vue";
 import AutoAcceptBanner from "./components/common/AutoAcceptBanner.vue";
@@ -36,6 +37,7 @@ const navItems: { to: string; label: string; icon: IconName }[] = [
   { to: "/", label: "概览", icon: "dashboard" },
   { to: "/match-history", label: "战绩", icon: "history" },
   { to: "/rank", label: "段位", icon: "trending" },
+  { to: "/growth", label: "成长", icon: "activity" },
   { to: "/ongoing-game", label: "对局", icon: "swords" },
   { to: "/auto-select", label: "自动 BP", icon: "bolt" },
   { to: "/tools", label: "工具", icon: "wrench" },
@@ -63,7 +65,20 @@ const statusDot = computed(() => {
   return "bg-zinc-500";
 });
 
+const ready = ref<{ queue: number; id: number } | null>(null);
+watch([() => summoner.value?.puuid, () => lcu.snapshot.client?.platformId, () => route.fullPath],
+  () => { ready.value = null; });
+let disposed = false;
+let stopReview: (() => void) | undefined;
+onUnmounted(() => { disposed = true; stopReview?.(); });
+
 onMounted(() => {
+  growth.onReady((queue, id) => {
+    if (lcu.connected) ready.value = { queue, id };
+  }).then((off) => {
+    if (disposed) off();
+    else stopReview = off;
+  }).catch(err => console.warn("Failed to listen for reviews", err));
   app.load().catch((err) => console.error("Failed to load app info", err));
   app.watchUpdates();
   lcu.start().catch((err) => console.error("Failed to start LCU store", err));
@@ -189,6 +204,13 @@ onMounted(() => {
       <TitleBar :title="pageTitle" />
       <AutoAcceptBanner />
       <TiltBanner />
+      <div v-if="ready" class="mx-6 flex items-center gap-3 rounded-xl border border-amber-400/20 bg-amber-400/5 px-4 py-2 text-sm">
+        <span class="text-amber-200">本局复盘已生成</span>
+        <RouterLink class="btn btn-secondary ml-auto text-xs" :to="{ path: '/growth', query: { queue: ready.queue, game: ready.id } }" @click="ready = null">
+          查看本局
+        </RouterLink>
+        <button class="btn btn-ghost text-xs" @click="ready = null">稍后</button>
+      </div>
       <UpdateBanner />
       <main class="min-w-0 flex-1 overflow-auto px-6 pt-2 pb-8">
         <RouterView v-slot="{ Component, route: current }">

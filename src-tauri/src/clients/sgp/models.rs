@@ -44,6 +44,7 @@ pub struct SgpGameJson {
     pub game_id: i64,
     pub queue_id: i64,
     pub game_mode: String,
+    pub game_version: Option<String>,
     /// Unix milliseconds.
     pub game_creation: i64,
     /// Seconds.
@@ -233,6 +234,7 @@ pub struct SgpFrame {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SgpEvent {
+    pub monster_type: Option<String>,
     #[serde(rename = "type")]
     pub kind: String,
     pub timestamp: i64,
