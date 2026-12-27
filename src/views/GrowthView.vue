@@ -20,10 +20,11 @@ const tabs = ["复盘", "上分体检", "对线档案", "搭档", "版本", "分
 const tab = ref<typeof tabs[number]>("复盘");
 const report = shallowRef<GrowthReport>();
 const loading = ref<GrowthAction>();
+const reviewTarget = ref(0);
 const busy = computed(() => !!loading.value);
 const progress = computed(() => {
   if (loading.value === "timelines") return "正在补齐时间线…";
-  if (loading.value === "review") return "正在读取本局时间线…";
+  if (loading.value === "review") return reviewTarget.value === game.value?.id ? "正在读取本局时间线…" : "正在读取其他对局的时间线…";
   if (loading.value === "older") return "正在同步更早战绩…";
   return "正在读取排位记录…";
 });
@@ -36,22 +37,37 @@ const queueName = computed(() => queue.value === 420 ? "单双排" : "灵活排�
 const account = computed(() => lcu.connected && lcu.snapshot.summoner?.puuid
   ? [lcu.snapshot.client?.platformId, lcu.snapshot.client?.pid, lcu.snapshot.summoner.puuid].join(":") : "");
 let generation = 0;
+let goalRevision = 0;
+function goalSaved(goal: GrowthReport["goal"]) {
+  if (!report.value) return;
+  goalRevision++;
+  report.value = { ...report.value, goal };
+}
 
 async function load(action: GrowthAction = "read", target = 0) {
   const current = ++generation;
+  const revision = goalRevision;
+  // A response captured before a goal edit can still contain useful timeline data.
+  function display(result: GrowthReport) {
+    if (current !== generation) return;
+    report.value = revision !== goalRevision && report.value
+      ? { ...result, goal: report.value.goal }
+      : result;
+  }
   if (!account.value) { loading.value = undefined; return; }
   loading.value = action;
+  reviewTarget.value = target;
   error.value = "";
   try {
     if (action === "refresh" && !report.value) {
       const cached = await growth.report(queue.value, lane.value);
       if (current !== generation) return;
-      if (cached.total) report.value = cached;
+      if (cached.total) display(cached);
     }
     const result = await growth.report(queue.value, lane.value, action, target);
     if (current !== generation) return;
-    report.value = result;
-    if (action === "review" && !result.warning && result.games.some(g => g.id === target && !g.review)) {
+    display(result);
+    if (action === "review" && game.value?.id === target && !result.warning && !game.value.review) {
       error.value = "本局时间线仍不可用，已保留结算数据";
     }
 
@@ -60,7 +76,7 @@ async function load(action: GrowthAction = "read", target = 0) {
       loading.value = "timelines";
       const updated = await growth.report(queue.value, lane.value, "timelines");
       if (current !== generation) return;
-      report.value = { ...updated, warning: [result.warning, updated.warning].filter(Boolean).join(" · ") };
+      display({ ...updated, warning: [result.warning, updated.warning].filter(Boolean).join(" · ") });
     }
   } catch (e) {
     if (current === generation) error.value = String(e);
@@ -93,7 +109,16 @@ function openGame(gameId: number) {
 
 <template>
   <section class="growth flex max-w-6xl flex-col gap-4 text-sm tabular-nums">
-    <header class="flex flex-wrap items-center gap-2">
+    <article v-if="!account" class="card space-y-3 p-5" role="status">
+      <h3>排位成长档案</h3>
+      <p class="text-amber-200">{{ lcu.snapshot.needsAdmin ? "需要管理员权限才能连接客户端"
+        : lcu.connected ? "正在读取当前召唤师…" : lcu.snapshot.status === "connecting"
+          ? "正在连接英雄联盟客户端…" : "请启动英雄联盟并登录到大厅" }}</p>
+      <p class="hint">连接英雄联盟客户端后，自动读取当前账号和大区的排位记录。无需开始新对局。</p>
+      <p class="hint">你可以查看单局复盘、对位和搭档表现，设置训练目标，或导出匿名战报。</p>
+      <RouterLink v-if="lcu.snapshot.needsAdmin" to="/" class="btn btn-secondary text-xs">前往概览查看连接状态</RouterLink>
+    </article>
+    <header v-else class="flex flex-wrap items-center gap-2">
       <div class="segmented">
         <button v-for="q in [420, 440]" :key="q" class="segment" :class="{ 'segment-active': queue === q }"
           :disabled="q === queue" @click="queue = q; filter(true)">{{ q === 420 ? "单双排" : "灵活排位" }}</button>
@@ -106,7 +131,6 @@ function openGame(gameId: number) {
       <button v-if="report && report.total < 600" class="btn btn-ghost text-xs" :disabled="busy" @click="load('older')">同步更早战绩</button>
       <button class="btn btn-secondary text-xs" :disabled="!account || busy" @click="load('refresh')">{{ busy ? "同步中…" : "刷新档案" }}</button>
     </header>
-    <p v-if="!account" class="empty-state">连接英雄联盟客户端后，按当前账号和大区读取排位档案。</p>
     <p v-if="error || report?.warning" role="alert" class="text-xs text-amber-300">{{ [error, report?.warning].filter(Boolean).join(" · ") }}</p>
     <p v-if="busy" :class="report ? 'text-xs text-sky-300' : 'empty-state'" role="status">{{ progress }}</p>
     <template v-if="report">
@@ -139,8 +163,9 @@ function openGame(gameId: number) {
       </div>
       <div v-else-if="!game" class="empty-state">当前条件下没有可用对局。可以切换队列或分路，或同步更早战绩。</div>
       <ReviewPanel v-else-if="tab === '复盘'" :games="report.games" :game="game" :busy="busy"
+        :timelines-available="report.timelinesAvailable" :reading="loading === 'review' && game.id === reviewTarget"
         @select="openGame" @retry="load('review', game.id)" @share="tab = '分享'" />
-      <CheckupPanel v-else-if="tab === '上分体检'" :report="report" :queue="queue" :lane="lane" @reload="load()" />
+      <CheckupPanel v-else-if="tab === '上分体检'" :report="report" :queue="queue" :lane="lane" @goal-saved="goalSaved" />
       <ScoutingPanel v-else-if="tab === '对线档案' || tab === '搭档'" :report="report" :partners="tab === '搭档'" :lane="lane" @select="openGame" />
       <PatchPanel v-else-if="tab === '版本'" :report="report" :queue="queue" :lane="lane" />
       <ShareCard v-else :game="game" :report="report" :scope="queueName + ' · ' + (lanes[lane] ?? '全部分路')" />

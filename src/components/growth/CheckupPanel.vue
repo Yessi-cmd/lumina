@@ -6,7 +6,7 @@ import StatsTable from "./StatsTable.vue";
 import { dateTime, pct, rate } from "./format";
 
 const props = defineProps<{ report: GrowthReport; queue: number; lane: string }>();
-const emit = defineEmits<{ reload: [] }>();
+const emit = defineEmits<{ goalSaved: [goal: GrowthReport["goal"]] }>();
 const gd = useGameDataStore();
 const s = computed(() => props.report.overall);
 const goal = computed(() => props.report.goal);
@@ -26,8 +26,8 @@ async function update(cancel = false) {
   busy.value = true;
   error.value = "";
   try {
-    await growth.setGoal(props.queue, props.lane, cancel ? null : kind.value, target.value);
-    emit("reload");
+    const saved = await growth.setGoal(props.queue, props.lane, cancel ? null : kind.value, target.value);
+    emit("goalSaved", saved);
   } catch (e) { error.value = String(e); }
   finally { busy.value = false; }
 }
@@ -85,7 +85,7 @@ async function update(cancel = false) {
       </div>
     </section>
     <section class="card space-y-2 p-4">
-      <h3>最近一次连续游戏</h3>
+      <h3>{{ lane ? "最近一次包含该分路的连续游戏" : "最近一次连续游戏" }}</h3>
       <p v-if="report.sessionStart && report.sessionEnd" class="hint">{{ dateTime(report.sessionStart) }} — {{ dateTime(report.sessionEnd) }} · 同队列间隔超过 45 分钟分段，按本次局序对比</p>
       <StatsTable :rows="[['本次合计',report.session],['前 3 局',report.first],['第 4 局起',report.later]]" />
       <details>

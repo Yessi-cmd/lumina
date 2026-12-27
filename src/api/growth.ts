@@ -77,6 +77,7 @@ export interface GrowthReport {
   games: ReviewCard[];
   total: number;
   pendingTimelines: number;
+  timelinesAvailable: boolean;
   warning: string;
   overall: Stats;
   weekly: Stats;
@@ -107,7 +108,7 @@ export const growth = {
     invoke<GrowthReport>("growth_report", { queue, lane, action, target }),
   changes: (queue: number, lane: string) => invoke<Impact>("growth_changes", { queue, lane }),
   setGoal: (queue: number, lane: string, kind: GoalKind | null, target: number) =>
-    invoke<void>("growth_goal", { queue, lane, kind, target }),
+    invoke<GrowthReport["goal"]>("growth_goal", { queue, lane, kind, target }),
   onReady: (fn: (queue: number, id: number) => void) =>
     listen<[number, number]>("growth://ready", ({ payload }) => fn(...payload)),
 };

@@ -8,25 +8,20 @@ import { useLcuStore } from "./lcu";
 export const useGameDataStore = defineStore("gameData", () => {
   const data = shallowRef<GameData | null>(null);
   const lcu = useLcuStore();
-  let loading = false;
-
-  async function load() {
-    if (data.value || loading) return;
-    loading = true;
-    try {
-      data.value = await api.gameData();
-    } catch (err) {
-      console.warn("Failed to load game data", err);
-    } finally {
-      loading = false;
-    }
-  }
-
   watch(
-    () => lcu.connected,
-    (connected) => {
-      if (connected) load();
-      else data.value = null;
+    () => lcu.connected ? [lcu.snapshot.client?.pid, lcu.snapshot.client?.platformId].join(":") : null,
+    async (connection, _, cleanup) => {
+      data.value = null;
+      if (connection === null) return;
+      // An old client's outstanding request must neither block nor overwrite a reconnect.
+      let current = true;
+      cleanup(() => { current = false; });
+      try {
+        const tables = await api.gameData();
+        if (current) data.value = tables;
+      } catch (err) {
+        if (current) console.warn("Failed to load game data", err);
+      }
     },
     { immediate: true },
   );

@@ -11,7 +11,7 @@ use crate::{
 };
 pub use analysis::{ban, Pair, Report};
 use futures_util::{stream, StreamExt};
-pub use goal::{set_goal, GoalKind};
+pub use goal::{set_goal, GoalKind, Progress};
 pub use patch::{changes, Impact};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -42,10 +42,23 @@ struct Game {
     recommended: Option<bool>,
 }
 
+impl Game {
+    /// A masked or repeated ID must not count as a recurring teammate.
+    fn has_team(&self) -> bool {
+        self.mates.len() == 4
+            && self.mates.iter().enumerate().all(|(i, (key, hero))| {
+                *hero > 0
+                    && !key.is_empty()
+                    && key != "00000000-0000-0000-0000-000000000000"
+                    && !self.mates[..i].iter().any(|(other, _)| other == key)
+            })
+    }
+}
+
 fn summarize(g: &GameSummary, me: &str) -> Game {
     let mut rivals = g.participants.iter().filter(|p| {
         p.team_id != g.team_id
-            && !g.position.is_empty()
+            && super::champion_assist::POSITIONS.contains(&g.position.as_str())
             && p.position == g.position
             && p.champion_id > 0
     });
@@ -66,7 +79,9 @@ fn summarize(g: &GameSummary, me: &str) -> Game {
         hero: g.champion_id,
         lane: g.position.clone(),
         enemy,
-        rival: opponent.map(|p| p.puuid.clone()),
+        rival: opponent
+            .filter(|p| !p.puuid.is_empty())
+            .map(|p| p.puuid.clone()),
         win: g.result == GameResult::Win,
         kda: [g.kills, g.deaths, g.assists],
         cs: g.cs,
@@ -254,7 +269,7 @@ fn merge(games: &mut Vec<Game>, incoming: &[GameSummary], queue: i64, me: &str) 
     }) {
         let mut row = summarize(g, me);
         if let Some(old) = games.iter_mut().find(|r| r.id == row.id) {
-            if row.mates.len() == 4 {
+            if row.has_team() {
                 if row.rival == old.rival && row.lane == old.lane {
                     row.review = old.review.take();
                     row.attempts = old.attempts;
@@ -317,10 +332,7 @@ async fn sync(
     let more = action == Action::Older;
     let need_page = match action {
         Action::Refresh | Action::Older => true,
-        Action::Review => !data
-            .games
-            .iter()
-            .any(|g| g.id == target && g.mates.len() == 4),
+        Action::Review => !data.games.iter().any(|g| g.id == target && g.has_team()),
         _ => false,
     };
     if need_page {
@@ -385,7 +397,7 @@ async fn fill_timelines(
             .iter_mut()
             .filter(|g| {
                 g.review.is_none()
-                    && g.mates.len() == 4
+                    && g.has_team()
                     && (target == 0 || target == g.id)
                     && (lane.is_empty() || lane == g.lane)
             })
@@ -475,6 +487,7 @@ pub async fn report(
     let mut games = state.growth.read(&account, queue)?;
     attach_lp(state, &me, queue, &mut games);
     let mut result = analysis::build(&games, &lane, warning);
+    result.timelines_available = session.sgp.is_some();
     if session.sgp.is_none() {
         result.pending_timelines = 0;
     }

@@ -5,7 +5,7 @@ import { useGameDataStore } from "../../stores/gameData";
 import { formatDuration as clock } from "../../utils/format";
 import { signed, tone, dateTime, pct, lanes } from "./format";
 
-const props = defineProps<{ games: ReviewCard[]; game: ReviewCard; busy: boolean }>();
+const props = defineProps<{ games: ReviewCard[]; game: ReviewCard; busy: boolean; reading: boolean; timelinesAvailable: boolean }>();
 const emit = defineEmits<{ select: [id: number]; retry: []; share: [] }>();
 const gd = useGameDataStore();
 const query = ref("");
@@ -114,8 +114,11 @@ function inspect(e: PointerEvent) {
         </article>
       </template>
       <div v-else class="empty-state">
-        <p>尚无完整时间线，保留结算数据。</p>
-        <button class="btn btn-secondary mt-3 text-xs" :disabled="busy" @click="emit('retry')">{{ busy ? "读取中…" : "读取这局时间线" }}</button>
+        <p v-if="!timelinesAvailable">当前连接无法获取 SGP 时间线，仍可查看结算数据。</p>
+        <template v-else>
+          <p>尚无完整时间线，保留结算数据。</p>
+          <button class="btn btn-secondary mt-3 text-xs" :disabled="busy" @click="emit('retry')">{{ reading ? "读取中…" : "读取这局时间线" }}</button>
+        </template>
       </div>
     </div>
   </div>

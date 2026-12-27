@@ -430,6 +430,6 @@ pub fn growth_goal(
     lane: String,
     kind: Option<services::growth::GoalKind>,
     target: f64,
-) -> Result<()> {
+) -> Result<Option<services::growth::Progress>> {
     services::growth::set_goal(&state, queue, lane, kind, target)
 }

@@ -21,7 +21,7 @@ struct Goal {
     target: f64,
 }
 #[derive(Serialize)]
-pub(super) struct Progress {
+pub struct Progress {
     start: i64,
     kind: GoalKind,
     target: f64,
@@ -45,17 +45,22 @@ pub fn set_goal(
     lane: String,
     kind: Option<GoalKind>,
     target: f64,
-) -> Result<()> {
+) -> Result<Option<Progress>> {
     let (account, _) = identity(state, queue)?;
     let file = path(state, &account, queue, &lane)?;
     let Some(kind) = kind else {
         return match fs::remove_file(file) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Ok(()) => Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
         };
     };
-    if !(0.0..=100.0).contains(&target) {
+    let max = match kind {
+        GoalKind::Cs => 15.0,
+        GoalKind::Deaths => 10.0,
+        GoalKind::Participation => 100.0,
+    };
+    if !(0.0..=max).contains(&target) {
         return Err(AppError::Message("无效目标".into()));
     }
     let goal = Goal {
@@ -72,7 +77,7 @@ pub fn set_goal(
         serde_json::to_vec(&goal).map_err(std::io::Error::other)?,
     )?;
     fs::rename(tmp, file)?;
-    Ok(())
+    Ok(Some(measure(goal, &lane, &[])))
 }
 
 fn measure(goal: Goal, lane: &str, games: &[Game]) -> Progress {

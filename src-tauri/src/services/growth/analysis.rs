@@ -132,7 +132,7 @@ struct Partner {
     suggestion: Option<(i64, i64, usize, usize)>,
 }
 fn partners(gs: &[&Game]) -> Vec<Partner> {
-    let valid: Vec<_> = gs.iter().copied().filter(|g| g.mates.len() == 4).collect();
+    let valid: Vec<_> = gs.iter().copied().filter(|g| g.has_team()).collect();
     let mut groups: HashMap<&str, Vec<(&Game, i64)>> = HashMap::new();
     for &g in &valid {
         for (key, id) in &g.mates {
@@ -188,6 +188,7 @@ pub struct Report {
     pub(super) goal: Option<super::goal::Progress>,
     total: usize,
     pub(super) pending_timelines: usize,
+    pub(super) timelines_available: bool,
     pub(super) warning: String,
     overall: Stats,
     recent: Stats,
@@ -297,13 +298,15 @@ fn card(g: &Game, older: &[&Game]) -> ReviewCard {
         notes,
     }
 }
+const SESSION_GAP_MS: i64 = 45 * 60 * 1000;
+
 // Split before filtering by lane so a role swap never resets a session.
 fn by_order(all: &[Game], lane: &str) -> Vec<Stats> {
     let mut buckets: [Vec<&Game>; 4] = Default::default();
     let mut previous_end = None;
     let mut index = 0;
     for game in all.iter().rev() {
-        if previous_end.is_none_or(|end| game.at - end > 45 * 60 * 1000) {
+        if previous_end.is_none_or(|end| game.at - end > SESSION_GAP_MS) {
             index = 0;
         }
         if lane.is_empty() || game.lane == lane {
@@ -315,14 +318,11 @@ fn by_order(all: &[Game], lane: &str) -> Vec<Stats> {
     buckets.iter().map(|b| stats(b)).collect()
 }
 
-fn session_games(gs: &[&Game]) -> usize {
-    if gs.is_empty() {
-        return 0;
-    }
-    1 + gs
-        .windows(2)
-        .take_while(|w| w[0].at - (w[1].at + w[1].seconds * 1000) <= 45 * 60 * 1000)
-        .count()
+fn latest_session<'a>(all: &'a [Game], lane: &str) -> &'a [Game] {
+    // Keep the original game order, even when only the fourth game matches.
+    all.chunk_by(|newer, older| newer.at - (older.at + older.seconds * 1000) <= SESSION_GAP_MS)
+        .find(|session| lane.is_empty() || session.iter().any(|g| g.lane == lane))
+        .unwrap_or_default()
 }
 pub(super) fn build(all: &[Game], lane: &str, warning: String) -> Report {
     let gs = all
@@ -376,7 +376,7 @@ pub(super) fn build(all: &[Game], lane: &str, warning: String) -> Report {
         })
         .collect();
     let pairs = pairs(&gs);
-    let session = &all[..session_games(&all.iter().collect::<Vec<_>>())];
+    let session = latest_session(all, lane);
     let subset = |v: &[Game]| {
         stats(
             &v.iter()
@@ -434,9 +434,10 @@ pub(super) fn build(all: &[Game], lane: &str, warning: String) -> Report {
         session_start: session.last().map(|g| g.at),
         session_end: session.first().map(|g| g.at + g.seconds * 1000),
         total: all.len(),
+        timelines_available: false,
         pending_timelines: gs
             .iter()
-            .filter(|g| g.review.is_none() && g.mates.len() == 4)
+            .filter(|g| g.review.is_none() && g.has_team())
             .count(),
         warning,
         overall,
@@ -478,6 +479,45 @@ mod tests {
         assert_eq!(report.by_order[1].n, 1);
         assert_eq!(report.session.n, 1);
         assert_eq!(report.overall.n, 2);
+    }
+
+    #[test]
+    fn filtered_session_skips_unrelated_days_but_keeps_queue_order() {
+        let games = [
+            ("TOP", 14),
+            ("MIDDLE", 7),
+            ("TOP", 5),
+            ("TOP", 3),
+            ("TOP", 1),
+        ]
+        .map(|(lane, start)| Game {
+            at: start * 1_000_000,
+            seconds: 1200,
+            lane: lane.into(),
+            ..Default::default()
+        });
+        let report = build(&games, "MIDDLE", String::new());
+        assert_eq!(report.session_start, Some(1_000_000));
+        assert_eq!(report.session_end, Some(8_200_000));
+        assert_eq!(
+            (report.session.n, report.first.n, report.later.n),
+            (1, 0, 1)
+        );
+        assert_eq!(build(&games, "UTILITY", String::new()).session_start, None);
+    }
+
+    #[test]
+    fn masked_or_duplicate_teammates_do_not_inflate_partnerships() {
+        for key in ["00000000-0000-0000-0000-000000000000", "a", ""] {
+            let game = Game {
+                mates: ["a", "b", "c", key].map(|name| (name.into(), 1)).to_vec(),
+                ..Default::default()
+            };
+            let report = build(&vec![game; 3], "", String::new());
+            assert!(report.partners.is_empty());
+            assert_eq!(report.pending_timelines, 0);
+            assert_eq!(report.overall.n, 3);
+        }
     }
 
     #[test]

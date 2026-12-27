@@ -20,14 +20,14 @@ impl Review {
         self.lane.iter().find(|p| p.0 == min).map(|p| (p.1, p.2))
     }
 }
-fn swing(curve: &[(i64, i64)]) -> Option<(i64, i64, i64, i64)> {
+fn swing_ms(curve: &[(i64, i64)]) -> Option<(i64, i64, i64, i64)> {
     curve
         .iter()
         .enumerate()
         .flat_map(|(i, &(start, a))| {
             curve[i + 1..]
                 .iter()
-                .take_while(move |(end, _)| end - start <= 120)
+                .take_while(move |(end, _)| end - start <= 120_000)
                 .map(move |&(end, b)| (start, end, a, b))
         })
         .filter(|&(start, end, a, b)| end > start && (b - a).abs() >= 1000)
@@ -61,6 +61,7 @@ pub(super) fn extract(t: &SgpTimeline, g: &Game, me: &str) -> Option<Review> {
         return None;
     }
     let mut r = Review::default();
+    let mut curve_ms = Vec::new();
     for f in &t.frames {
         let sec = f.timestamp / 1000;
         for e in &f.events {
@@ -85,7 +86,7 @@ pub(super) fn extract(t: &SgpTimeline, g: &Game, me: &str) -> Option<Review> {
                 })
                 .sum();
             if let Some(diff) = sum {
-                r.curve.push((sec, diff));
+                curve_ms.push((f.timestamp, diff));
             }
         }
         let min = sec / 60;
@@ -113,15 +114,16 @@ pub(super) fn extract(t: &SgpTimeline, g: &Game, me: &str) -> Option<Review> {
         .iter()
         .filter(|&&s| (600..1200).contains(&s))
         .count() as i64;
-    r.swing = swing(&r.curve);
-    if let Some((from, to, _, _)) = r.swing {
+    // Round only for display. A kill in the final fraction of a frame counts.
+    if let Some((from, to, a, b)) = swing_ms(&curve_ms) {
+        r.swing = Some((from / 1000, to / 1000, a, b));
         // A frame already includes all events up to its timestamp.
         let mut casualties = [0, 0];
         for e in t
             .frames
             .iter()
             .flat_map(|f| &f.events)
-            .filter(|e| e.timestamp > from * 1000 && e.timestamp <= to * 1000)
+            .filter(|e| e.timestamp > from && e.timestamp <= to)
         {
             if e.kind == "CHAMPION_KILL" && e.victim_id > 0 {
                 casualties[usize::from(!allies.contains(&e.victim_id))] += 1;
@@ -154,6 +156,10 @@ pub(super) fn extract(t: &SgpTimeline, g: &Game, me: &str) -> Option<Review> {
             ),
         );
     }
+    r.curve = curve_ms
+        .into_iter()
+        .map(|(ms, gold)| (ms / 1000, gold))
+        .collect();
     (!r.curve.is_empty() || !r.lane.is_empty()).then_some(r)
 }
 
@@ -171,7 +177,7 @@ mod tests {
                     puuid: i.to_string(),
                 });
         }
-        for (time, gold) in [(600000, 4200), (720000, 6600)] {
+        for (time, gold) in [(600_700, 4200), (720_600, 6600)] {
             let mut frame = crate::clients::sgp::models::SgpFrame {
                 timestamp: time,
                 ..Default::default()
@@ -186,9 +192,15 @@ mod tests {
                     },
                 );
             }
-            if time == 720000 {
-                frame.events=serde_json::from_value(serde_json::json!([
+            if time == 600_700 {
+                frame.events = serde_json::from_value(serde_json::json!([
+                    {"type":"CHAMPION_KILL","timestamp":600500,"victimId":2}
+                ]))
+                .unwrap();
+            } else {
+                frame.events = serde_json::from_value(serde_json::json!([
                     {"type":"CHAMPION_KILL","timestamp":610000,"victimId":1},
+                    {"type":"CHAMPION_KILL","timestamp":720600,"victimId":6},
                     {"type":"ELITE_MONSTER_KILL","timestamp":690000,"killerId":7,"monsterType":"DRAGON"}
                 ])).unwrap();
             }
@@ -204,6 +216,7 @@ mod tests {
         assert_eq!(r.swing, Some((600, 720, 200, 2600)));
         assert_eq!(r.deaths, [610]);
         assert_eq!(r.mid, 1);
+        assert_eq!(r.context[0], "期间我方阵亡 1 次，敌方阵亡 1 次");
         assert!(r.context[1].contains("敌方击杀小龙"));
         assert!(extract(&timeline, &g, "missing").is_none());
     }
@@ -211,9 +224,20 @@ mod tests {
     #[test]
     fn largest_short_swing_only() {
         assert_eq!(
-            swing(&[(0, 0), (60, 1100), (120, 500), (180, -1500), (400, 7000)]),
-            Some((60, 180, 1100, -1500))
+            swing_ms(&[
+                (0, 0),
+                (60_000, 1100),
+                (120_000, 500),
+                (180_000, -1500),
+                (400_000, 7000)
+            ]),
+            Some((60_000, 180_000, 1100, -1500))
         );
-        assert_eq!(swing(&[(10, 0), (30, 900)]), None);
+        assert_eq!(swing_ms(&[(10_000, 0), (30_000, 900)]), None);
+    }
+
+    #[test]
+    fn swing_window_excludes_even_one_extra_millisecond() {
+        assert_eq!(swing_ms(&[(100, 0), (120_101, 1500)]), None);
     }
 }
